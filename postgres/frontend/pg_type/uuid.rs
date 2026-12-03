@@ -3,9 +3,9 @@
 use super::{FormatName, RegisteredType};
 use crate::error::sqlstate_error;
 use turso_core::ast;
-use turso_core::types::{Conversion, StorageClass, TextInput, Type};
+use turso_core::types::{Conversion, StorageClass, TextInput, TextOutput, Type};
 use turso_core::{Result, Value};
-use turso_pg_parser::sqlstate::SQLSTATE_INVALID_TEXT_REPRESENTATION;
+use turso_pg_parser::sqlstate::{SQLSTATE_DATATYPE_MISMATCH, SQLSTATE_INVALID_TEXT_REPRESENTATION};
 
 const UUID_LEN: usize = 16;
 
@@ -33,6 +33,10 @@ impl Type for Uuid {
 
     fn input(&self) -> Option<TextInput> {
         Some(|_, text| uuid_input(text))
+    }
+
+    fn output(&self) -> Option<TextOutput> {
+        Some(uuid_output)
     }
 
     fn encode(&self) -> Option<Conversion> {
@@ -82,6 +86,27 @@ fn uuid_decode(value: &Value, _params: &[Value]) -> Result<Value> {
         },
         _ => Value::Null,
     })
+}
+
+/// The canonical text of a uuid, as `uuid_out` writes it. The value is the 16
+/// bytes that a column stores, or the text that DECODE gives.
+fn uuid_output(value: &Value) -> Result<String> {
+    match value {
+        Value::Blob(blob) => match <[u8; UUID_LEN]>::try_from(blob.as_slice()) {
+            Ok(bytes) => Ok(uuid_to_string(&bytes)),
+            Err(_) => Err(not_a_uuid(value)),
+        },
+        Value::Text(text) => canonical_uuid(text.as_str()),
+        other => Err(not_a_uuid(other)),
+    }
+}
+
+fn not_a_uuid(value: &Value) -> turso_core::LimboError {
+    sqlstate_error(
+        SQLSTATE_DATATYPE_MISMATCH,
+        format!("the value {value} is not of type uuid"),
+        None,
+    )
 }
 
 /// The canonical text of the uuid that `text` is, as `uuid_out` writes the
@@ -248,6 +273,29 @@ mod tests {
             assert_eq!(bytes[6] >> 4, 4, "{text}");
             assert_eq!(bytes[8] >> 6, 0b10, "{text}");
         }
+    }
+
+    #[test]
+    fn output_writes_the_stored_bytes_and_the_decoded_text_in_the_canonical_form() {
+        let canonical = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+        let stored = Value::from_slice(&BYTES).unwrap();
+        assert_eq!(uuid_output(&stored).unwrap(), canonical);
+        let decoded = Value::build_text("A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11");
+        assert_eq!(uuid_output(&decoded).unwrap(), canonical);
+        let short = Value::from_slice(&BYTES[..15]).unwrap();
+        assert!(uuid_output(&short).is_err());
+        assert!(uuid_output(&Value::from_i64(1)).is_err());
+    }
+
+    #[test]
+    fn the_output_of_uuid_is_found_by_its_oid() {
+        let output = crate::pg_type::type_output(2950).expect("uuid has an OUTPUT");
+        let stored = Value::from_slice(&BYTES).unwrap();
+        assert_eq!(
+            output(&stored).unwrap(),
+            "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
+        );
+        assert!(crate::pg_type::type_output(25).is_none());
     }
 
     #[test]
