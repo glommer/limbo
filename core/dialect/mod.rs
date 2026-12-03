@@ -784,6 +784,22 @@ pub trait Dialect: Send + Sync + 'static {
         Ok(None)
     }
 
+    /// The type that each argument of a call of the function `name` is cast
+    /// to before the call, and `None` for an argument that is passed as it
+    /// is. `arguments` gives the types of the arguments, and is only called
+    /// by a dialect that needs them. An empty list casts no argument.
+    ///
+    /// PostgreSQL writes an argument of a function that takes a value of any
+    /// type, such as `concat`, as text. SQLite passes every argument as it
+    /// is.
+    fn function_argument_casts(
+        &self,
+        _name: &str,
+        _arguments: &dyn Fn() -> Vec<OperandType>,
+    ) -> Vec<Option<ast::Type>> {
+        Vec::new()
+    }
+
     /// The error for an operator that no function runs for operands of these
     /// types, such as `date * 2`. `operand_types` has one name for a prefix
     /// operator and two for the others.

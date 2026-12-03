@@ -1437,6 +1437,31 @@ impl Dialect for NamespacesAndOwnBuilderDialect {
 }
 
 #[test]
+fn dialect_casts_the_arguments_of_a_function() {
+    let io: Arc<dyn IO> = Arc::new(MemoryIO::new());
+    let db = open_db(&io, "dialect-argument-casts.db", Arc::new(RustTypesDialect)).unwrap();
+    let conn = db
+        .connect(ConnectOpts::new(SessionRole::Superuser))
+        .unwrap();
+    conn.execute("CREATE TABLE t (p percent, n INTEGER) STRICT")
+        .unwrap();
+    conn.execute("INSERT INTO t VALUES (50, 50)").unwrap();
+    let rows = conn
+        .prepare("SELECT typeof(p), typeof(n), length(p) FROM t WHERE typeof(p) = 'text'")
+        .unwrap()
+        .run_collect_rows()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![vec![
+            Value::build_text("text"),
+            Value::build_text("integer"),
+            Value::from_i64(2)
+        ]]
+    );
+}
+
+#[test]
 fn dialect_registers_a_type_written_in_rust() {
     let io: Arc<dyn IO> = Arc::new(MemoryIO::new());
     let db = open_db(&io, "dialect-rust-type.db", Arc::new(RustTypesDialect)).unwrap();
@@ -1825,6 +1850,29 @@ impl Dialect for RustTypesDialect {
                 result: percent,
             }),
         }))
+    }
+
+    fn function_argument_casts(
+        &self,
+        name: &str,
+        arguments: &dyn Fn() -> Vec<OperandType>,
+    ) -> Vec<Option<turso_core::ast::Type>> {
+        if name != "typeof" {
+            return Vec::new();
+        }
+        arguments()
+            .iter()
+            .map(|argument| match argument {
+                OperandType::Registered(ty) if ty.name == "percent" => {
+                    Some(turso_core::ast::Type {
+                        name: "text".to_string(),
+                        size: None,
+                        array_dimensions: 0,
+                    })
+                }
+                _ => None,
+            })
+            .collect()
     }
 }
 

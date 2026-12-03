@@ -1066,6 +1066,38 @@ fn exec_version() -> String {
 /// in SQL, doubling embedded quotes. Backslashes force the E'' escape-string
 /// form so the result reads back identically regardless of
 /// standard_conforming_strings.
+/// FIXME(pg-catalog): This hand-codes two things. One is the `proargtypes` of these functions in pg_proc: `concat`, `concat_ws` and `format` take `VARIADIC "any"`, and `quote_literal` takes `anyelement`. PostgreSQL writes such an argument with the output function of its type (`typoutput`), or casts it to text. The other is the list of types whose stored value is not that text, which is only uuid here: a boolean argument is still passed as 1 or 0, where PostgreSQL writes `t` or `true`. A lookup of the function in pg_proc by the types of its arguments, which gives the cast of each argument, replaces this.
+/// The casts of the arguments of a call of `name` (see
+/// `Dialect::function_argument_casts`): a uuid argument of a function that
+/// takes a value of any type is cast to text.
+pub(crate) fn function_argument_casts(
+    name: &str,
+    arguments: &dyn Fn() -> Vec<turso_core::dialect::OperandType>,
+) -> Vec<Option<turso_core::ast::Type>> {
+    const TAKE_ANY_TYPE: [&str; 4] = ["concat", "concat_ws", "format", "quote_literal"];
+    if !TAKE_ANY_TYPE
+        .iter()
+        .any(|function| name.eq_ignore_ascii_case(function))
+    {
+        return Vec::new();
+    }
+    arguments()
+        .iter()
+        .map(|argument| match argument {
+            turso_core::dialect::OperandType::Registered(ty)
+                if ty.array_dimensions == 0 && ty.name.eq_ignore_ascii_case("uuid") =>
+            {
+                Some(turso_core::ast::Type {
+                    name: "text".to_string(),
+                    size: None,
+                    array_dimensions: 0,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn exec_quote_literal(value: &Value) -> Option<String> {
     match value {
         Value::Null => None,
@@ -3153,6 +3185,43 @@ fn pg_to_char_numeric(num: f64, format: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_uuid_argument_of_a_function_that_takes_any_type_is_cast_to_text() {
+        use turso_core::dialect::{EngineType, OperandType};
+        let named = |name: &str, array_dimensions| {
+            OperandType::Registered(turso_core::ast::Type {
+                name: name.to_string(),
+                size: None,
+                array_dimensions,
+            })
+        };
+        let arguments = || {
+            vec![
+                named("uuid", 0),
+                named("boolean", 0),
+                named("uuid", 1),
+                OperandType::Engine {
+                    ty: EngineType::Text,
+                    array_dimensions: 0,
+                },
+            ]
+        };
+        let casts = |name: &str| -> Vec<Option<String>> {
+            function_argument_casts(name, &arguments)
+                .into_iter()
+                .map(|ty| ty.map(|ty| ty.name))
+                .collect()
+        };
+        for name in ["concat", "concat_ws", "format", "quote_literal", "CONCAT"] {
+            assert_eq!(
+                casts(name),
+                vec![Some("text".to_string()), None, None, None],
+                "{name}"
+            );
+        }
+        assert!(casts("length").is_empty());
+    }
 
     #[test]
     fn role_name_of_a_role_that_is_not_in_the_catalog_is_an_error() {

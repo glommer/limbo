@@ -372,3 +372,12 @@ test uuid-is-not-joined-with-uuid {
 expect error {
     operator does not exist: uuid || uuid
 }
+
+test uuid-argument-of-a-function-that-takes-any-type {
+    CREATE TABLE t (u uuid);
+    INSERT INTO t VALUES ('A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11');
+    SELECT concat(u, '!'), concat_ws('/', 'a', u), format('%s', u), quote_literal(u) FROM t;
+}
+expect {
+    a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11!|a/a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11|a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11|'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'
+}

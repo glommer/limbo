@@ -321,6 +321,14 @@ impl Dialect for PostgresDialect {
         crate::operators::choose_list_operator(op, &operands())
     }
 
+    fn function_argument_casts(
+        &self,
+        name: &str,
+        arguments: &dyn Fn() -> Vec<turso_core::dialect::OperandType>,
+    ) -> Vec<Option<turso_core::ast::Type>> {
+        crate::functions::function_argument_casts(name, arguments)
+    }
+
     // FIXME(registered-types): PostgreSQL reads the literal as the type. Here the statement is not analyzed before this expression is compiled, so nothing read it, and it is refused. A typed expression tree that every context analyzes once reads it.
     fn check_string_literal_comparison(&self, type_name: &str) -> Result<()> {
         Err(crate::error::sqlstate_error_with_hint(

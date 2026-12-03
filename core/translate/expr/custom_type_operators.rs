@@ -50,7 +50,9 @@ pub(crate) fn check_custom_operator(expr: &ast::Expr, env: &TypeEnv) -> Result<(
 /// Asks the dialect to choose the operator of each operator in `expr` and
 /// wraps each string literal operand in a CAST to the type the chosen
 /// operator takes, as PostgreSQL reads `1 = '1'` as `1 = '1'::int4`. The
-/// operators are listed in [operator_uses]. This runs once the columns of
+/// operators are listed in [operator_uses]. It also wraps each argument of a
+/// function call in the CAST the dialect gives for it (see
+/// [Dialect::function_argument_casts]). This runs once the columns of
 /// `expr` are bound and before the optimizer sees the operators.
 pub(crate) fn read_literal_operands(
     expr: &mut ast::Expr,
@@ -76,15 +78,35 @@ pub(crate) fn read_literal_operands(
             let Some(ty) = ty else {
                 continue;
             };
-            let literal = std::mem::replace(*operand, ast::Expr::Literal(ast::Literal::Null));
-            **operand = ast::Expr::Cast {
-                expr: Box::new(literal),
-                type_name: Some(ty),
+            cast_in_place(operand, ty);
+        }
+        if let ast::Expr::FunctionCall { name, args, .. } = expr {
+            let casts = {
+                let env = context.type_env();
+                dialect.function_argument_casts(name.as_str(), &|| {
+                    args.iter()
+                        .map(|arg| operand_type(arg, &env, OperandType::Unnamed))
+                        .collect()
+                })
             };
+            for (arg, ty) in args.iter_mut().zip(casts) {
+                if let Some(ty) = ty {
+                    cast_in_place(arg, ty);
+                }
+            }
         }
         Ok(WalkControl::Continue)
     })?;
     Ok(())
+}
+
+/// Wraps `expr` in a CAST to `ty`.
+fn cast_in_place(expr: &mut ast::Expr, ty: ast::Type) {
+    let operand = std::mem::replace(expr, ast::Expr::Literal(ast::Literal::Null));
+    *expr = ast::Expr::Cast {
+        expr: Box::new(operand),
+        type_name: Some(ty),
+    };
 }
 
 /// Asks the dialect to choose the `=` of `lhs IN (SELECT rhs ...)`, where
