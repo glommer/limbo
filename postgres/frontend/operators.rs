@@ -60,6 +60,9 @@ pub(crate) fn choose_operator(op: &str, operands: &[OperandType]) -> Result<Oper
     if let Some(choice) = jsonb_operator_choice(op, operands) {
         return choice;
     }
+    if let Some(choice) = uuid_array_comparison_choice(op, operands) {
+        return Ok(choice);
+    }
     let Some(types) = checked_operand_types(operands) else {
         return Ok(OperatorChoice::LeftToTheEngine);
     };
@@ -331,6 +334,35 @@ fn operand_type_name(operand: &OperandType) -> String {
     };
     let brackets = if array_dimensions > 0 { "[]" } else { "" };
     format!("{name}{brackets}")
+}
+
+/// FIXME(pg-catalog): PostgreSQL has the rows `anyarray = anyarray` (1070) and its five kin for the comparison of two arrays, and reads a string literal next to an array as an array of the same type. Their operand type is a pseudo-type, which pg_type of tursopg does not have, so the rows are not in `OPERATORS` and this hand-codes them for a `uuid[]` next to a string literal. The engine compares every other pair of arrays by its own rules. A pg_type with the pseudo-types lets the rows decide, for every type.
+/// The choice of a comparison of a `uuid[]` with a string literal: the literal
+/// is read as a `uuid[]`. `None` for any other operator or operands.
+fn uuid_array_comparison_choice(op: &str, operands: &[OperandType]) -> Option<OperatorChoice> {
+    const ARRAY_COMPARISONS: [(&str, i64); 6] = [
+        ("=", 1070),
+        ("<>", 1071),
+        ("<", 1072),
+        (">", 1073),
+        ("<=", 1074),
+        (">=", 1075),
+    ];
+    let (_, id) = ARRAY_COMPARISONS.iter().find(|(name, _)| *name == op)?;
+    let array = match operands {
+        [OperandType::Registered(array), OperandType::StringLiteral(_)]
+        | [OperandType::StringLiteral(_), OperandType::Registered(array)] => array,
+        _ => return None,
+    };
+    if array.array_dimensions == 0 || pg_type_oid(&array.name) != Some(UUID) {
+        return None;
+    }
+    Some(OperatorChoice::Chosen(ChosenOperator {
+        id: *id,
+        operands: vec![array.clone(), array.clone()],
+        cast_operands: vec![],
+        function: None,
+    }))
 }
 
 fn has_uuid(types: &[Option<Checked>]) -> bool {
@@ -1406,6 +1438,41 @@ mod tests {
         );
         assert!(choose_operator("||", &[registered("uuid"), registered("uuid")]).is_err());
         assert!(choose_operator("||", &[registered("uuid"), registered("bytea")]).is_err());
+    }
+
+    #[test]
+    fn a_string_literal_next_to_a_uuid_array_is_read_as_a_uuid_array() {
+        let array = |name: &str| {
+            OperandType::Registered(ast::Type {
+                name: name.to_string(),
+                size: None,
+                array_dimensions: 1,
+            })
+        };
+        let literal = || OperandType::StringLiteral("{}".to_string());
+        let read_as = |op: &str, operands: &[OperandType]| match choose_operator(op, operands) {
+            Ok(OperatorChoice::Chosen(chosen)) => Some((
+                chosen.id,
+                chosen
+                    .operands
+                    .iter()
+                    .map(|ty| (ty.name.clone(), ty.array_dimensions))
+                    .collect::<Vec<_>>(),
+            )),
+            _ => None,
+        };
+        let uuid_arrays = vec![("uuid".to_string(), 1), ("uuid".to_string(), 1)];
+        assert_eq!(
+            read_as("=", &[array("uuid"), literal()]),
+            Some((1070, uuid_arrays.clone()))
+        );
+        assert_eq!(
+            read_as("<", &[literal(), array("uuid")]),
+            Some((1072, uuid_arrays))
+        );
+        assert_eq!(read_as("=", &[array("uuid"), array("uuid")]), None);
+        assert_eq!(read_as("=", &[array("integer"), literal()]), None);
+        assert_eq!(read_as("||", &[array("uuid"), literal()]), None);
     }
 
     fn list_choice(op: &str, operands: &[OperandType]) -> Option<OperatorChoice> {
