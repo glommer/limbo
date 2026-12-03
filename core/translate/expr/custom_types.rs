@@ -1,6 +1,6 @@
 use super::*;
 use crate::schema::{ResolvedType, TypeDefKind};
-use crate::types::{Conversion, StorageClass, StrictType};
+use crate::types::{Conversion, Representation, StorageClass, StrictType, TextOutput};
 
 /// FIXME(pg-catalog): This types literals by the rules of SQLite: TRUE and FALSE are integer and 1.5 is real, where PostgreSQL types them boolean and numeric. The type decides whether an operator of a custom type encodes the literal to that type. A typed expression tree that gives literals the types of the dialect replaces this.
 /// Get the effective type name of a literal expression.
@@ -574,17 +574,13 @@ pub(crate) fn emit_dml_expr_index_value(
     Ok(())
 }
 
-/// Emit bytecode that transforms a stored column value into its user-facing
-/// representation.
+/// Emit bytecode that turns a stored column value into the form expressions
+/// compute with.
 ///
 /// For regular columns this is a simple copy (or no-op when source == dest).
-/// For custom type columns with a DECODE function the decode expression is
-/// applied, converting the internal storage form back to the value the user
-/// expects to see.
-///
-/// Every code path that surfaces a stored column value to the user — SELECT,
-/// RETURNING, trigger OLD/NEW — should go through this function so decode
-/// logic lives in one place.
+/// A type that computes with decoded values has its DECODE applied. A type
+/// that computes with stored values keeps the stored value, and its OUTPUT
+/// writes the value where it is shown (see `emit_value_for`).
 pub(crate) fn emit_column_expression_form(
     program: &mut ProgramBuilder,
     source_reg: usize,
@@ -611,10 +607,52 @@ pub(crate) fn emit_column_expression_form(
     Ok(())
 }
 
+/// Whether a value is computed with or shown to the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ValueUse {
+    Expression,
+    Shown,
+}
+
+/// Turns the stored value in `reg` into the form `value_use` needs. NULL is
+/// left as it is.
+///
+/// A type that computes with decoded values runs its DECODE, and writes the
+/// OUTPUT of the type when the value is shown. A type that computes with
+/// stored values runs no DECODE, and writes its OUTPUT when the value is
+/// shown.
+pub(crate) fn emit_value_for(
+    program: &mut ProgramBuilder,
+    resolved: &ResolvedType,
+    reg: usize,
+    value_use: ValueUse,
+    resolver: &Resolver,
+) -> Result<()> {
+    if resolved.representation() == Representation::Decoded {
+        emit_decode_chain(program, resolved, reg, resolver)?;
+    }
+    if value_use == ValueUse::Shown {
+        if let Some(output) = resolved.base_type().and_then(|type_def| type_def.output) {
+            program.emit_insn(Insn::ValueOutput { reg, output });
+        }
+    }
+    Ok(())
+}
+
+/// Emits the form of the value in `reg` that expressions compute with.
+pub(crate) fn emit_expression_form(
+    program: &mut ProgramBuilder,
+    resolved: &ResolvedType,
+    reg: usize,
+    resolver: &Resolver,
+) -> Result<()> {
+    emit_value_for(program, resolved, reg, ValueUse::Expression, resolver)
+}
+
 /// Emits the DECODE of each of `resolved`'s types on the stored value in
 /// `reg`, which turns it into the value a column of the type reads back. NULL
 /// is left as it is.
-pub(crate) fn emit_expression_form(
+fn emit_decode_chain(
     program: &mut ProgramBuilder,
     resolved: &ResolvedType,
     reg: usize,
@@ -1069,26 +1107,55 @@ pub(crate) fn emit_constraint_values_decode(
             continue;
         }
         let decoded_reg = program.alloc_register();
-        emit_column_expression_form(
-            program,
-            info.violation_regs[i],
-            decoded_reg,
-            column,
-            table.is_strict,
-            resolver,
-        )?;
         if column.is_array() {
+            emit_column_expression_form(
+                program,
+                info.violation_regs[i],
+                decoded_reg,
+                column,
+                table.is_strict,
+                resolver,
+            )?;
             program.emit_insn(Insn::ArrayDecode {
                 reg: decoded_reg,
                 element_output: column_type.element_output(resolver.schema()),
             });
-        } else if let Some(output) = scalar_output {
-            program.emit_insn(Insn::ValueOutput {
-                reg: decoded_reg,
-                output,
+        } else {
+            program.emit_insn(Insn::Copy {
+                src_reg: info.violation_regs[i],
+                dst_reg: decoded_reg,
+                extra_amount: 0,
             });
+            emit_shown_column_value(
+                program,
+                resolver,
+                column,
+                table.is_strict,
+                decoded_reg,
+                scalar_output,
+            )?;
         }
         info.violation_regs[i] = decoded_reg;
+    }
+    Ok(())
+}
+
+/// Emits the form of the value of a non-array `column` in `reg` that is shown
+/// to the user. A column whose type is not registered is written by
+/// `fallback_output`, when there is one.
+fn emit_shown_column_value(
+    program: &mut ProgramBuilder,
+    resolver: &Resolver,
+    column: &Column,
+    is_strict: bool,
+    reg: usize,
+    fallback_output: Option<TextOutput>,
+) -> Result<()> {
+    if let Ok(Some(resolved)) = resolver.schema().resolve_type(&column.ty_str, is_strict) {
+        return emit_value_for(program, &resolved, reg, ValueUse::Shown, resolver);
+    }
+    if let Some(output) = fallback_output {
+        program.emit_insn(Insn::ValueOutput { reg, output });
     }
     Ok(())
 }
