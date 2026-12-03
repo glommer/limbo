@@ -931,6 +931,15 @@ fn translate_cast_expr(
                 )?;
                 return Ok(target_register);
             }
+            if cast_type_name.eq_ignore_ascii_case("text") {
+                emit_stored_array_elements_as_text(
+                    program,
+                    referenced_tables,
+                    operand,
+                    target_register,
+                    resolver,
+                )?;
+            }
             // The element type is a STRICT type name such as `integer`, or a
             // custom type that takes arguments the CAST doesn't give. No
             // ENCODE runs then, and the elements are checked
@@ -976,6 +985,52 @@ fn translate_cast_expr(
         affinity: type_affinity,
     });
     Ok(target_register)
+}
+
+/// Writes each element of the array `operand`, which is in `reg`, as the
+/// OUTPUT of its type writes it, when the elements are of a type that
+/// computes with stored values. A CAST of such an array to an array of texts
+/// then holds the texts of the elements, not their stored values.
+fn emit_stored_array_elements_as_text(
+    program: &mut ProgramBuilder,
+    referenced_tables: Option<&TableReferences>,
+    operand: &ast::Expr,
+    reg: usize,
+    resolver: &Resolver,
+) -> Result<()> {
+    let source = type_of(operand, &TypeEnv::new(referenced_tables, resolver));
+    let ExprType::Array {
+        element,
+        dimensions,
+    } = source
+    else {
+        return Ok(());
+    };
+    let ExprType::Custom { type_def, .. } = *element else {
+        return Ok(());
+    };
+    let Some(resolved) = resolver.schema().resolve_type_unchecked(&type_def.name)? else {
+        return Ok(());
+    };
+    if resolved.representation() != crate::types::Representation::Encoded {
+        return Ok(());
+    }
+    let Some(output) = resolved.base_type().and_then(|base| base.output) else {
+        return Ok(());
+    };
+    emit_array_leaf_loop(
+        program,
+        reg,
+        dimensions,
+        ArrayInput::Blob,
+        |program, leaf_reg| {
+            program.emit_insn(Insn::ValueOutput {
+                reg: leaf_reg,
+                output,
+            });
+            Ok(())
+        },
+    )
 }
 
 /// Whether `expr` is a call that reads an element of an array, written without parentheses.

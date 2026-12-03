@@ -1489,6 +1489,32 @@ fn check_compares_a_type_that_computes_with_stored_values_as_the_type() {
 }
 
 #[test]
+fn cast_of_an_array_of_stored_values_to_texts_writes_each_element_with_its_output() {
+    let io: Arc<dyn IO> = Arc::new(MemoryIO::new());
+    let db = open_db(&io, "dialect-encoded-array.db", Arc::new(RustTypesDialect)).unwrap();
+    let conn = db
+        .connect(ConnectOpts::new(SessionRole::Superuser))
+        .unwrap();
+    conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, gs tag[]) STRICT")
+        .unwrap();
+    conn.execute("INSERT INTO t VALUES (1, '{a,b}'), (2, NULL), (3, '{NULL,c}')")
+        .unwrap();
+    let rows = conn
+        .prepare("SELECT CAST(gs AS text[]), array_to_string(CAST(gs AS text[]), '/') FROM t ORDER BY id")
+        .unwrap()
+        .run_collect_rows()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            vec![Value::build_text("{#a,#b}"), Value::build_text("#a/#b")],
+            vec![Value::Null, Value::Null],
+            vec![Value::build_text("{NULL,#c}"), Value::build_text("#c")],
+        ]
+    );
+}
+
+#[test]
 fn dialect_registers_a_type_written_in_rust() {
     let io: Arc<dyn IO> = Arc::new(MemoryIO::new());
     let db = open_db(&io, "dialect-rust-type.db", Arc::new(RustTypesDialect)).unwrap();
@@ -1961,6 +1987,13 @@ impl Type for Tag {
             Value::Text(text) => Ok(Value::from_slice(text.as_str().as_bytes())?),
             other => Ok(other.clone()),
         }))
+    }
+
+    fn output(&self) -> Option<turso_core::types::TextOutput> {
+        Some(|value| match value {
+            Value::Blob(bytes) => Ok(format!("#{}", String::from_utf8_lossy(bytes))),
+            other => Err(LimboError::Constraint(format!("{other} is not a tag"))),
+        })
     }
 
     fn representation(&self) -> turso_core::types::Representation {
