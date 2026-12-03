@@ -390,3 +390,13 @@ test uuid-is-written-as-a-json-string {
 expect {
     "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"|"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"|["a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"]
 }
+
+test uuid-check-compares-with-a-string-literal {
+    CREATE TABLE k (u uuid CHECK (u <> '00000000-0000-0000-0000-000000000000'));
+    INSERT INTO k VALUES ('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11');
+    INSERT INTO k VALUES ('{00000000-0000-0000-0000-000000000000}');
+}
+@sqlstate 23514
+expect error {
+    new row for relation "k" violates check constraint "k_u_check"
+}

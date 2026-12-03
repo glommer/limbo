@@ -1691,3 +1691,13 @@ test omitted-nullable-uuid-column-stays-null {
 expect {
     1|t
 }
+
+test boolean-and-jsonb-check-compare-with-a-string-literal {
+    CREATE TABLE k (b boolean CHECK (b = 'yes'), j jsonb CHECK (j <> '{}'));
+    INSERT INTO k VALUES (true, '{"a": 1}');
+    INSERT INTO k VALUES (true, '{ }');
+}
+@sqlstate 23514
+expect error {
+    new row for relation "k" violates check constraint "k_j_check"
+}

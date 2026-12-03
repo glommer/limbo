@@ -1462,6 +1462,33 @@ fn dialect_casts_the_arguments_of_a_function() {
 }
 
 #[test]
+fn check_compares_a_type_that_computes_with_stored_values_as_the_type() {
+    let io: Arc<dyn IO> = Arc::new(MemoryIO::new());
+    let db = open_db(&io, "dialect-encoded-check.db", Arc::new(RustTypesDialect)).unwrap();
+    let conn = db
+        .connect(ConnectOpts::new(SessionRole::Superuser))
+        .unwrap();
+    conn.execute("CREATE TABLE t (g tag CHECK (g <> 'no')) STRICT")
+        .unwrap();
+    conn.execute("INSERT INTO t VALUES ('yes')").unwrap();
+    let error = conn.execute("INSERT INTO t VALUES ('no')").unwrap_err();
+    assert!(
+        error.to_string().contains("CHECK constraint failed"),
+        "unexpected error: {error}"
+    );
+    let rows = conn
+        .prepare("SELECT g FROM t")
+        .unwrap()
+        .run_collect_rows()
+        .unwrap();
+    assert_eq!(rows, vec![vec![Value::from_slice(b"yes").unwrap()]]);
+
+    conn.execute("CREATE DOMAIN short_tag AS tag").unwrap();
+    conn.execute("CREATE TABLE d (g short_tag CHECK (g <> 'no')) STRICT")
+        .unwrap();
+}
+
+#[test]
 fn dialect_registers_a_type_written_in_rust() {
     let io: Arc<dyn IO> = Arc::new(MemoryIO::new());
     let db = open_db(&io, "dialect-rust-type.db", Arc::new(RustTypesDialect)).unwrap();
@@ -1823,6 +1850,7 @@ impl Dialect for RustTypesDialect {
             .builtin_type(&SiNoBoolean)?
             .builtin_type(&Truth)?
             .builtin_type(&Percent)?
+            .builtin_type(&Tag)?
             .builtin_type(&MagnitudeInt)
     }
 
@@ -1907,6 +1935,36 @@ impl Type for Loud {
 
     fn reads_as(&self) -> Option<turso_core::types::StorageClass> {
         Some(turso_core::types::StorageClass::Text)
+    }
+}
+
+/// Text that is stored as its bytes. Expressions compute with the stored
+/// bytes.
+#[derive(Debug)]
+struct Tag;
+
+impl Type for Tag {
+    fn name(&self) -> &str {
+        "tag"
+    }
+
+    fn params(&self) -> Vec<turso_core::ast::TypeParam> {
+        vec![value_param("any")]
+    }
+
+    fn base(&self) -> &str {
+        "blob"
+    }
+
+    fn encode(&self) -> Option<Conversion> {
+        Some(Conversion::Function(|value, _params| match value {
+            Value::Text(text) => Ok(Value::from_slice(text.as_str().as_bytes())?),
+            other => Ok(other.clone()),
+        }))
+    }
+
+    fn representation(&self) -> turso_core::types::Representation {
+        turso_core::types::Representation::Encoded
     }
 }
 
