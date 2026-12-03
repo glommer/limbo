@@ -12,7 +12,7 @@ use crate::catalog::regclass_text;
 use crate::error::sqlstate_error;
 use crate::functions::{built_in_input_error, float8_text, format_type};
 use crate::pg_type::{
-    bytea_to_int, check_oid_range, int_to_bytea, name_input, type_input, IntegerType,
+    bytea_to_int, check_oid_range, int_to_bytea, name_input, type_input, type_output, IntegerType,
 };
 use crate::pg_type::{regtype_text, vector_text};
 use crate::text::{encode_bytea, value_text, TextType};
@@ -638,6 +638,7 @@ fn to_text(connection: &Arc<Connection>, value: &Value, source: CastType) -> Res
         (Value::Numeric(Numeric::Float(f)), CastType::Float4 | CastType::Float8) => {
             float8_text(f64::from(*f))
         }
+        (Value::Blob(_), CastType::Uuid) => stored_value_text(value, source)?,
         (Value::Blob(bytes), CastType::Bytea) => encode_bytea(bytes, false),
         (Value::Blob(bytes), CastType::Int2Vector | CastType::OidVector) => {
             match vector_text(bytes) {
@@ -654,4 +655,40 @@ fn to_text(connection: &Arc<Connection>, value: &Value, source: CastType) -> Res
         _ => return Ok(value.clone()),
     };
     Ok(Value::build_text(text))
+}
+
+/// The text of the stored value `value` of the type `source`, as the OUTPUT
+/// of the type writes it. PostgreSQL casts a type that has no row in
+/// `pg_cast` for text, such as uuid, to text with its output function.
+fn stored_value_text(value: &Value, source: CastType) -> Result<String> {
+    let output = type_output(source.oid()).ok_or_else(|| {
+        LimboError::InternalError(format!("type {} has no OUTPUT", source.name()))
+    })?;
+    output(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stored_uuid_is_cast_to_text_with_its_output() {
+        let stored = Value::from_slice(&[
+            0xa0, 0xee, 0xbc, 0x99, 0x9c, 0x0b, 0x4e, 0xf8, 0xbb, 0x6d, 0x6b, 0xb9, 0xbd, 0x38,
+            0x0a, 0x11,
+        ])
+        .unwrap();
+        assert_eq!(
+            stored_value_text(&stored, CastType::Uuid).unwrap(),
+            "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
+        );
+        let short = Value::from_slice(&[0xa0]).unwrap();
+        assert!(stored_value_text(&short, CastType::Uuid).is_err());
+    }
+
+    #[test]
+    fn a_type_without_an_output_has_no_stored_value_text() {
+        let value = Value::build_text("a");
+        assert!(stored_value_text(&value, CastType::Text).is_err());
+    }
 }
