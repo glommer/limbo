@@ -63,6 +63,10 @@ pub(crate) fn choose_operator(op: &str, operands: &[OperandType]) -> Result<Oper
     let Some(types) = checked_operand_types(operands) else {
         return Ok(OperatorChoice::LeftToTheEngine);
     };
+    if op == "||" && has_uuid(&types) {
+        let oids = [&types[0], &types[1]].map(|ty| ty.as_ref().map(|ty| ty.oid));
+        return text_join_choice(oids, UUID);
+    }
     // FIXME(pg-catalog): `OPERATORS` has the row of `||` for text and bytea only, and none for `@>`, where PostgreSQL has rows for arrays, jsonb and a text next to any non-array type. Until it has them all, the engine runs these operators when no operand is bytea.
     if matches!(op, "||" | "@>") && !has_bytea(&types) {
         return Ok(OperatorChoice::LeftToTheEngine);
@@ -329,6 +333,10 @@ fn operand_type_name(operand: &OperandType) -> String {
     format!("{name}{brackets}")
 }
 
+fn has_uuid(types: &[Option<Checked>]) -> bool {
+    types.len() == 2 && types.iter().flatten().any(|ty| ty.oid == UUID)
+}
+
 fn has_bytea(types: &[Option<Checked>]) -> bool {
     types.iter().flatten().any(|ty| ty.oid == BYTEA)
 }
@@ -353,32 +361,48 @@ fn bytea_operator_choice(op: &str, types: &[Option<Checked>]) -> Option<Result<O
             .find(|row| row.name == op && row.left == BYTEA && row.right == BYTEA)?;
         return Some(Ok(bytea_row_choice(row)));
     }
-    let bytea_is_left = oids[0] == Some(BYTEA);
-    let other = if bytea_is_left { oids[1] } else { oids[0] };
-    // FIXME(pg-catalog): PostgreSQL has the rows `anynonarray || text` (2780, `anytextcat`) and `text || anynonarray` (2779, `textanycat`) for this, and their functions convert the operand with its output function. Their operand type is a pseudo-type, which pg_type of tursopg does not have, so the rows are not in `OPERATORS` and this hand-codes them for bytea. A pg_type with the pseudo-types lets the rows decide, for every type.
-    let joins_text = op == "||" && other.is_some_and(|oid| implicitly_casts(oid, TEXT));
-    if !joins_text {
-        let names: Vec<String> = oids
-            .iter()
-            .map(|oid| match oid {
-                Some(oid) => format_type(*oid, -1),
-                None => "unknown".to_string(),
-            })
-            .collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        return Some(Err(undefined_operator_of(op, &names)));
+    if op != "||" {
+        return Some(Err(undefined_operator(op, &oids)));
+    }
+    Some(text_join_choice(oids, BYTEA))
+}
+
+/// FIXME(pg-catalog): PostgreSQL has the rows `anynonarray || text` (2780, `anytextcat`) and `text || anynonarray` (2779, `textanycat`) for this, and their functions convert the operand with its output function. Their operand type is a pseudo-type, which pg_type of tursopg does not have, so the rows are not in `OPERATORS` and this hand-codes them for bytea and uuid. A pg_type with the pseudo-types lets the rows decide, for every type.
+/// The choice of `||` for an operand of the type `any`, which has no text of
+/// its own to join, and another operand: the operand of the type `any` is
+/// cast to text when the other one is text, casts to text implicitly, or is a
+/// string literal or a parameter. Any other pair has no operator.
+fn text_join_choice(oids: [Option<i64>; 2], any: i64) -> Result<OperatorChoice> {
+    let any_is_left = oids[0] == Some(any);
+    let other = if any_is_left { oids[1] } else { oids[0] };
+    if !other.is_none_or(|oid| implicitly_casts(oid, TEXT)) {
+        return Err(undefined_operator("||", &oids));
     }
     let text = ast::Type {
         name: "text".to_string(),
         size: None,
         array_dimensions: 0,
     };
-    Some(Ok(OperatorChoice::Chosen(ChosenOperator {
-        id: if bytea_is_left { 2780 } else { 2779 },
+    Ok(OperatorChoice::Chosen(ChosenOperator {
+        id: if any_is_left { 2780 } else { 2779 },
         operands: vec![text.clone(), text],
-        cast_operands: vec![bytea_is_left, !bytea_is_left],
+        cast_operands: vec![any_is_left, !any_is_left],
         function: None,
-    })))
+    }))
+}
+
+/// The error for the operator `op` that has no row for operands of the types
+/// `oids`, where `None` is a string literal or a parameter.
+fn undefined_operator(op: &str, oids: &[Option<i64>]) -> turso_core::LimboError {
+    let names: Vec<String> = oids
+        .iter()
+        .map(|oid| match oid {
+            Some(oid) => format_type(*oid, -1),
+            None => "unknown".to_string(),
+        })
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    undefined_operator_of(op, &names)
 }
 
 /// The choice of the row `row` of bytea: both operands are read as bytea.
@@ -1358,6 +1382,30 @@ mod tests {
             Some(1752)
         );
         assert_eq!(chosen_id("=", &[integer(), integer()]), None);
+    }
+
+    #[test]
+    fn a_uuid_joined_with_text_is_cast_to_text() {
+        let text = || engine(EngineType::Text);
+        let literal = || OperandType::StringLiteral("!".to_string());
+        let cast_operands = |operands: &[OperandType]| match choose_operator("||", operands) {
+            Ok(OperatorChoice::Chosen(chosen)) => Some((chosen.id, chosen.cast_operands)),
+            _ => None,
+        };
+        assert_eq!(
+            cast_operands(&[registered("uuid"), text()]),
+            Some((2780, vec![true, false]))
+        );
+        assert_eq!(
+            cast_operands(&[text(), registered("uuid")]),
+            Some((2779, vec![false, true]))
+        );
+        assert_eq!(
+            cast_operands(&[registered("uuid"), literal()]),
+            Some((2780, vec![true, false]))
+        );
+        assert!(choose_operator("||", &[registered("uuid"), registered("uuid")]).is_err());
+        assert!(choose_operator("||", &[registered("uuid"), registered("bytea")]).is_err());
     }
 
     fn list_choice(op: &str, operands: &[OperandType]) -> Option<OperatorChoice> {
