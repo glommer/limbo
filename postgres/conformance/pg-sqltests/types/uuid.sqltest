@@ -381,3 +381,12 @@ test uuid-argument-of-a-function-that-takes-any-type {
 expect {
     a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11!|a/a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11|a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11|'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'
 }
+
+test uuid-is-written-as-a-json-string {
+    CREATE TABLE t (u uuid, us uuid[]);
+    INSERT INTO t VALUES ('A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', ARRAY['A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid]);
+    SELECT to_json(u), to_jsonb(u), to_json(us) FROM t;
+}
+expect {
+    "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"|"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"|["a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"]
+}

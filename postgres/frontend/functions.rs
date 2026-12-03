@@ -1991,6 +1991,8 @@ fn exec_to_jsonb(connection: &Connection, args: &[Register]) -> Result<Option<Js
 /// Writes `value`, whose type is `type_name`, as JSON. An array type such as
 /// `integer[]` gives a JSON array. When the type is not known, a blob that
 /// holds an array is written as an array too.
+const UUID_OID: i64 = 2950;
+
 fn write_json_of_type(
     connection: &Connection,
     value: &Value,
@@ -2059,6 +2061,9 @@ enum JsonElement {
     Timestamp,
     /// Like Timestamp, followed by the UTC offset `+00:00`.
     Timestamptz,
+    /// The text that the OUTPUT of the type writes for the value, as a JSON
+    /// string.
+    Output(turso_core::types::TextOutput),
     /// The value's text, as a JSON string.
     Text,
     /// The argument's type doesn't say: numbers are written as numbers, text as
@@ -2083,6 +2088,7 @@ impl JsonElement {
             "timestamp" => Self::Timestamp,
             "timestamptz" => Self::Timestamptz,
             "anyarray" | "any" | "unknown" | "null" => Self::Unknown,
+            "uuid" => crate::pg_type::type_output(UUID_OID).map_or(Self::Text, Self::Output),
             _ => Self::Text,
         }
     }
@@ -2112,8 +2118,10 @@ fn write_json_array_level(
         if i > 0 {
             json.push_str(separator);
         }
-        let inner_level = level < layout.dimensions
-            || (matches!(element, Value::Blob(_)) && !matches!(layout.element, JsonElement::Bytea));
+        let blob_is_an_element =
+            matches!(layout.element, JsonElement::Bytea | JsonElement::Output(_));
+        let inner_level =
+            level < layout.dimensions || (matches!(element, Value::Blob(_)) && !blob_is_an_element);
         match element {
             Value::Null => json.push_str("null"),
             // Only the outermost level gets line feeds, as in PostgreSQL.
@@ -2151,6 +2159,7 @@ fn write_json_element(
             Some(false) => json.push_str("false"),
             None => write_json_string(text.as_str(), json),
         },
+        (JsonElement::Output(output), Value::Blob(_)) => write_json_string(&output(element)?, json),
         (JsonElement::Json, Value::Text(text)) => json.push_str(text.as_str()),
         // A jsonb value that a column stores is in the form jsonb_out writes
         // it. The value is read and written again all the same, so that a
@@ -3221,6 +3230,22 @@ mod tests {
             );
         }
         assert!(casts("length").is_empty());
+    }
+
+    #[test]
+    fn to_json_writes_a_stored_uuid_with_its_output() {
+        let stored = Value::from_slice(&[
+            0xa0, 0xee, 0xbc, 0x99, 0x9c, 0x0b, 0x4e, 0xf8, 0xbb, 0x6d, 0x6b, 0xb9, 0xbd, 0x38,
+            0x0a, 0x11,
+        ])
+        .unwrap();
+        let JsonElement::Output(output) = JsonElement::of_type("uuid") else {
+            panic!("uuid is written with its OUTPUT");
+        };
+        assert_eq!(
+            output(&stored).unwrap(),
+            "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
+        );
     }
 
     #[test]
