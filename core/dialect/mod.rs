@@ -786,8 +786,9 @@ pub trait Dialect: Send + Sync + 'static {
 
     /// The type that each argument of a call of the function `name` is cast
     /// to before the call, and `None` for an argument that is passed as it
-    /// is. `arguments` gives the types of the arguments, and is only called
-    /// by a dialect that needs them. An empty list casts no argument.
+    /// is. The function is a scalar function, or a table function in FROM.
+    /// `arguments` gives the types of the arguments, and is only called by a
+    /// dialect that needs them. An empty list casts no argument.
     ///
     /// PostgreSQL writes an argument of a function that takes a value of any
     /// type, such as `concat`, as text. SQLite passes every argument as it

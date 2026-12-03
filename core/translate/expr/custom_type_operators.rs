@@ -81,23 +81,54 @@ pub(crate) fn read_literal_operands(
             cast_in_place(operand, ty);
         }
         if let ast::Expr::FunctionCall { name, args, .. } = expr {
-            let casts = {
-                let env = context.type_env();
-                dialect.function_argument_casts(name.as_str(), &|| {
-                    args.iter()
-                        .map(|arg| operand_type(arg, &env, OperandType::Unnamed))
-                        .collect()
-                })
-            };
-            for (arg, ty) in args.iter_mut().zip(casts) {
-                if let Some(ty) = ty {
-                    cast_in_place(arg, ty);
-                }
-            }
+            let arguments = args.iter_mut().map(|arg| arg.as_mut()).collect();
+            cast_arguments(name.as_str(), arguments, &context.type_env(), dialect);
         }
         Ok(WalkControl::Continue)
     })?;
     Ok(())
+}
+
+/// Wraps each argument of a call of the table function `name` in the CAST
+/// the dialect gives for it (see [Dialect::function_argument_casts]). The
+/// arguments are bound.
+pub(crate) fn cast_table_function_arguments(
+    name: &str,
+    arguments: Vec<&mut ast::Expr>,
+    tables: Option<&TableReferences>,
+    resolver: &Resolver<'_>,
+) {
+    if resolver.schema().type_registry.is_empty() {
+        return;
+    }
+    let context = ExprContext::new(tables, resolver);
+    cast_arguments(
+        name,
+        arguments,
+        &context.type_env(),
+        resolver.catalog.dialect.as_ref(),
+    );
+}
+
+/// Wraps each of `arguments`, the arguments of a call of the function `name`,
+/// in the CAST the dialect gives for it.
+fn cast_arguments(
+    name: &str,
+    arguments: Vec<&mut ast::Expr>,
+    env: &TypeEnv,
+    dialect: &dyn Dialect,
+) {
+    let casts = dialect.function_argument_casts(name, &|| {
+        arguments
+            .iter()
+            .map(|argument| operand_type(argument, env, OperandType::Unnamed))
+            .collect()
+    });
+    for (argument, ty) in arguments.into_iter().zip(casts) {
+        if let Some(ty) = ty {
+            cast_in_place(argument, ty);
+        }
+    }
 }
 
 /// Wraps `expr` in a CAST to `ty`.

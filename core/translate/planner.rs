@@ -1275,6 +1275,7 @@ pub(crate) fn append_vtab_predicates_to_where_clause(
         .catalog
         .dialect
         .table_function_arguments_read_only_earlier_tables();
+    let mut arguments = Vec::with_capacity(vtab_predicates.len());
     for mut expr in vtab_predicates.drain(..) {
         let table_function = vtab_predicate_table_id(&expr)
             .expect("a table-function argument must constrain its hidden column");
@@ -1293,7 +1294,10 @@ pub(crate) fn append_vtab_predicates_to_where_clause(
             *scope
         };
         bind_and_rewrite_expr(&mut expr, Some(table_references), &argument_scope, resolver)?;
-
+        arguments.push((table_function, expr));
+    }
+    cast_table_function_arguments(&mut arguments, table_references, resolver);
+    for (table_function, expr) in arguments {
         // SQLite treats a table-function argument as an ON term for that table.
         // This keeps the term with the table when a later RIGHT JOIN adds NULL rows.
         let table_reference = table_references
@@ -1313,6 +1317,53 @@ pub(crate) fn append_vtab_predicates_to_where_clause(
         });
     }
     Ok(())
+}
+
+/// Casts the arguments of each table function as the dialect says. Each of
+/// `arguments` is the predicate `hidden_column = +(argument)` of one
+/// argument, with the table function it belongs to, in the order the
+/// arguments are written.
+fn cast_table_function_arguments(
+    arguments: &mut [(TableInternalId, Expr)],
+    table_references: &TableReferences,
+    resolver: &Resolver,
+) {
+    let mut table_functions: Vec<TableInternalId> = Vec::new();
+    for (table_function, _) in arguments.iter() {
+        if !table_functions.contains(table_function) {
+            table_functions.push(*table_function);
+        }
+    }
+    for table_function in table_functions {
+        let Some(name) = table_references
+            .find_joined_table_by_internal_id(table_function)
+            .and_then(|table_reference| match &table_reference.table {
+                crate::schema::Table::Virtual(virtual_table) => {
+                    Some(virtual_table.name.to_string())
+                }
+                _ => None,
+            })
+        else {
+            continue;
+        };
+        let written = arguments
+            .iter_mut()
+            .filter(|(table, _)| *table == table_function)
+            .filter_map(|(_, predicate)| match predicate {
+                Expr::Binary(_, ast::Operator::Equals, rhs) => match rhs.as_mut() {
+                    Expr::Unary(ast::UnaryOperator::Positive, argument) => Some(argument.as_mut()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        crate::translate::expr::cast_table_function_arguments(
+            &name,
+            written,
+            Some(table_references),
+            resolver,
+        );
+    }
 }
 
 /// The table `first` and every table listed after it.

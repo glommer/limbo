@@ -1462,6 +1462,30 @@ fn dialect_casts_the_arguments_of_a_function() {
 }
 
 #[test]
+fn dialect_casts_the_arguments_of_a_table_function() {
+    let io: Arc<dyn IO> = Arc::new(MemoryIO::new());
+    let db = open_db(
+        &io,
+        "dialect-table-function-casts.db",
+        Arc::new(RustTypesDialect),
+    )
+    .unwrap();
+    let conn = db
+        .connect(ConnectOpts::new(SessionRole::Superuser))
+        .unwrap();
+    conn.execute("CREATE TABLE t (p percent, n INTEGER) STRICT")
+        .unwrap();
+    conn.execute("INSERT INTO t VALUES (50, 50)").unwrap();
+    let rows = conn
+        .prepare("SELECT a.value, b.value FROM t, json_each(t.p) AS a, json_each(t.n) AS b")
+        .unwrap()
+        .run_collect_rows()
+        .unwrap();
+    // The percent is cast to a boolean, and 50 as a boolean is true.
+    assert_eq!(rows, vec![vec![Value::from_i64(1), Value::from_i64(50)]]);
+}
+
+#[test]
 fn check_compares_a_type_that_computes_with_stored_values_as_the_type() {
     let io: Arc<dyn IO> = Arc::new(MemoryIO::new());
     let db = open_db(&io, "dialect-encoded-check.db", Arc::new(RustTypesDialect)).unwrap();
@@ -1911,15 +1935,17 @@ impl Dialect for RustTypesDialect {
         name: &str,
         arguments: &dyn Fn() -> Vec<OperandType>,
     ) -> Vec<Option<turso_core::ast::Type>> {
-        if name != "typeof" {
-            return Vec::new();
-        }
+        let target = match name {
+            "typeof" => "text",
+            "json_each" => "boolean",
+            _ => return Vec::new(),
+        };
         arguments()
             .iter()
             .map(|argument| match argument {
                 OperandType::Registered(ty) if ty.name == "percent" => {
                     Some(turso_core::ast::Type {
-                        name: "text".to_string(),
+                        name: target.to_string(),
                         size: None,
                         array_dimensions: 0,
                     })
