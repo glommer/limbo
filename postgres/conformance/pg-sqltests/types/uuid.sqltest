@@ -400,3 +400,22 @@ test uuid-check-compares-with-a-string-literal {
 expect error {
     new row for relation "k" violates check constraint "k_u_check"
 }
+
+test uuid-any-of-an-array-column {
+    CREATE TABLE a (id int, u uuid, us uuid[]);
+    INSERT INTO a VALUES (1, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', ARRAY['A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid]), (2, 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12', '{a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11}');
+    SELECT id, 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11' = ANY(us), u = ANY(us), 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12'::uuid = ANY(us) FROM a ORDER BY id;
+}
+expect {
+    1|t|t|f
+    2|t|f|f
+}
+
+test uuid-any-of-an-array-constructor {
+    CREATE TABLE a (id int, u uuid);
+    INSERT INTO a VALUES (1, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'), (2, 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12');
+    SELECT id FROM a WHERE u = ANY(ARRAY['A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid]);
+}
+expect {
+    1
+}

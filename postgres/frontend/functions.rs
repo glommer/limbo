@@ -1069,33 +1069,45 @@ fn exec_version() -> String {
 /// FIXME(pg-catalog): This hand-codes two things. One is the `proargtypes` of these functions in pg_proc: `concat`, `concat_ws` and `format` take `VARIADIC "any"`, and `quote_literal` takes `anyelement`. PostgreSQL writes such an argument with the output function of its type (`typoutput`), or casts it to text. The other is the list of types whose stored value is not that text, which is only uuid here: a boolean argument is still passed as 1 or 0, where PostgreSQL writes `t` or `true`. A lookup of the function in pg_proc by the types of its arguments, which gives the cast of each argument, replaces this.
 /// The casts of the arguments of a call of `name` (see
 /// `Dialect::function_argument_casts`): a uuid argument of a function that
-/// takes a value of any type is cast to text.
+/// takes a value of any type is cast to text, and a string literal or a
+/// parameter that `= ANY` compares with the elements of a uuid array is read
+/// as a uuid.
 pub(crate) fn function_argument_casts(
     name: &str,
     arguments: &dyn Fn() -> Vec<turso_core::dialect::OperandType>,
 ) -> Vec<Option<turso_core::ast::Type>> {
+    use turso_core::dialect::OperandType;
     const TAKE_ANY_TYPE: [&str; 4] = ["concat", "concat_ws", "format", "quote_literal"];
-    if !TAKE_ANY_TYPE
+    let is_uuid = |argument: &OperandType, is_array: bool| {
+        matches!(
+            argument,
+            OperandType::Registered(ty)
+                if (ty.array_dimensions > 0) == is_array && ty.name.eq_ignore_ascii_case("uuid")
+        )
+    };
+    let scalar = |name: &str| turso_core::ast::Type {
+        name: name.to_string(),
+        size: None,
+        array_dimensions: 0,
+    };
+    if TAKE_ANY_TYPE
         .iter()
         .any(|function| name.eq_ignore_ascii_case(function))
     {
-        return Vec::new();
+        return arguments()
+            .iter()
+            .map(|argument| is_uuid(argument, false).then(|| scalar("text")))
+            .collect();
     }
-    arguments()
-        .iter()
-        .map(|argument| match argument {
-            turso_core::dialect::OperandType::Registered(ty)
-                if ty.array_dimensions == 0 && ty.name.eq_ignore_ascii_case("uuid") =>
-            {
-                Some(turso_core::ast::Type {
-                    name: "text".to_string(),
-                    size: None,
-                    array_dimensions: 0,
-                })
+    // FIXME(pg-catalog): `x = ANY(array)` is the function `array_contains(array, x)` here. PostgreSQL resolves the operator `=` for the type of `x` and the type of the elements, so a string literal or a parameter next to a `uuid[]` is a uuid. This hand-codes that for uuid. The choice of the operator of `= ANY` by `Dialect::choose_operator`, with the element type as an operand, replaces this.
+    if name.eq_ignore_ascii_case("array_contains") {
+        if let [array, OperandType::StringLiteral(_) | OperandType::Untyped] = &arguments()[..] {
+            if is_uuid(array, true) {
+                return vec![None, Some(scalar("uuid"))];
             }
-            _ => None,
-        })
-        .collect()
+        }
+    }
+    Vec::new()
 }
 
 fn exec_quote_literal(value: &Value) -> Option<String> {
@@ -3230,6 +3242,36 @@ mod tests {
             );
         }
         assert!(casts("length").is_empty());
+    }
+
+    #[test]
+    fn a_string_literal_compared_with_the_elements_of_a_uuid_array_is_read_as_a_uuid() {
+        use turso_core::dialect::{EngineType, OperandType};
+        let uuid = |array_dimensions| {
+            OperandType::Registered(turso_core::ast::Type {
+                name: "uuid".to_string(),
+                size: None,
+                array_dimensions,
+            })
+        };
+        let casts = |arguments: Vec<OperandType>| -> Vec<Option<String>> {
+            function_argument_casts("array_contains", &|| arguments.clone())
+                .into_iter()
+                .map(|ty| ty.map(|ty| ty.name))
+                .collect()
+        };
+        let read_as_uuid = vec![None, Some("uuid".to_string())];
+        assert_eq!(
+            casts(vec![uuid(1), OperandType::StringLiteral("a".to_string())]),
+            read_as_uuid
+        );
+        assert_eq!(casts(vec![uuid(1), OperandType::Untyped]), read_as_uuid);
+        assert!(casts(vec![uuid(1), uuid(0)]).is_empty());
+        let text = OperandType::Engine {
+            ty: EngineType::Text,
+            array_dimensions: 1,
+        };
+        assert!(casts(vec![text, OperandType::StringLiteral("a".to_string())]).is_empty());
     }
 
     #[test]
