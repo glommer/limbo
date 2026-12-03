@@ -428,3 +428,20 @@ test uuid-array-is-compared-with-a-string-literal {
 expect {
     t|f|t|t
 }
+
+test uuid-unnest {
+    SELECT x FROM unnest(ARRAY['A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid, 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12'::uuid]) AS x ORDER BY x DESC;
+}
+expect {
+    b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12
+    a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11
+}
+
+test uuid-array-is-joined-into-a-string {
+    CREATE TABLE a (us uuid[]);
+    INSERT INTO a VALUES (ARRAY['A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid, 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12']);
+    SELECT array_to_string(us, ',') FROM a;
+}
+expect {
+    a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11,b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12
+}

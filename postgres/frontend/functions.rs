@@ -1069,9 +1069,10 @@ fn exec_version() -> String {
 /// FIXME(pg-catalog): This hand-codes two things. One is the `proargtypes` of these functions in pg_proc: `concat`, `concat_ws` and `format` take `VARIADIC "any"`, and `quote_literal` takes `anyelement`. PostgreSQL writes such an argument with the output function of its type (`typoutput`), or casts it to text. The other is the list of types whose stored value is not that text, which is only uuid here: a boolean argument is still passed as 1 or 0, where PostgreSQL writes `t` or `true`. A lookup of the function in pg_proc by the types of its arguments, which gives the cast of each argument, replaces this.
 /// The casts of the arguments of a call of `name` (see
 /// `Dialect::function_argument_casts`): a uuid argument of a function that
-/// takes a value of any type is cast to text, and a string literal or a
+/// takes a value of any type is cast to text, a string literal or a
 /// parameter that `= ANY` compares with the elements of a uuid array is read
-/// as a uuid.
+/// as a uuid, and a uuid array that `unnest` or `array_to_string` takes is
+/// cast to an array of texts.
 pub(crate) fn function_argument_casts(
     name: &str,
     arguments: &dyn Fn() -> Vec<turso_core::dialect::OperandType>,
@@ -1107,7 +1108,30 @@ pub(crate) fn function_argument_casts(
             }
         }
     }
-    Vec::new()
+    // FIXME(registered-types): `unnest` and `array_to_string` take `anyarray` in pg_proc, and PostgreSQL gives the column of `unnest` the type of the elements. The engine has no type for the column of a table function, and `array_to_string` does not get the type of its array, so neither can write a stored uuid as text. So the array is cast to `text[]` first, and `unnest` gives the text of each uuid where PostgreSQL gives the uuid. A column of `unnest` that has the type of the elements, and an `array_to_string` that writes each element with the output function of its type, replace this.
+    let array_arguments = if name.eq_ignore_ascii_case("unnest") {
+        usize::MAX
+    } else if name.eq_ignore_ascii_case("array_to_string") {
+        1
+    } else {
+        return Vec::new();
+    };
+    arguments()
+        .iter()
+        .enumerate()
+        .map(|(position, argument)| match argument {
+            OperandType::Registered(ty)
+                if position < array_arguments && is_uuid(argument, true) =>
+            {
+                Some(turso_core::ast::Type {
+                    name: "text".to_string(),
+                    size: None,
+                    array_dimensions: ty.array_dimensions,
+                })
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn exec_quote_literal(value: &Value) -> Option<String> {
@@ -3272,6 +3296,42 @@ mod tests {
             array_dimensions: 1,
         };
         assert!(casts(vec![text, OperandType::StringLiteral("a".to_string())]).is_empty());
+    }
+
+    #[test]
+    fn a_uuid_array_is_cast_to_texts_for_unnest_and_array_to_string() {
+        use turso_core::dialect::{EngineType, OperandType};
+        let uuid = |array_dimensions| {
+            OperandType::Registered(turso_core::ast::Type {
+                name: "uuid".to_string(),
+                size: None,
+                array_dimensions,
+            })
+        };
+        let text = || OperandType::Engine {
+            ty: EngineType::Text,
+            array_dimensions: 0,
+        };
+        let casts = |name: &str, arguments: Vec<OperandType>| -> Vec<Option<(String, u32)>> {
+            function_argument_casts(name, &|| arguments.clone())
+                .into_iter()
+                .map(|ty| ty.map(|ty| (ty.name, ty.array_dimensions)))
+                .collect()
+        };
+        let texts = |dimensions| Some(("text".to_string(), dimensions));
+        assert_eq!(
+            casts("unnest", vec![uuid(1), text(), uuid(2)]),
+            vec![texts(1), None, texts(2)]
+        );
+        assert_eq!(
+            casts("array_to_string", vec![uuid(1), text()]),
+            vec![texts(1), None]
+        );
+        assert_eq!(
+            casts("array_to_string", vec![text(), uuid(1)]),
+            vec![None, None]
+        );
+        assert_eq!(casts("unnest", vec![uuid(0)]), vec![None]);
     }
 
     #[test]
