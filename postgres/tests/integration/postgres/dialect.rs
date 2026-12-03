@@ -3732,19 +3732,18 @@ fn test_postgres_select_now_and_uuid(db: TempDatabase) {
 
     // SELECT gen_random_uuid()
     let mut stmt = conn.prepare("SELECT gen_random_uuid()").unwrap();
+    let text_type = turso_pg::TextType::of_column(&stmt, 0);
     let StepResult::Row = stmt.step().unwrap() else {
         panic!("expected row");
     };
     let row = stmt.row().unwrap();
-    let Value::Text(uuid) = row.get_value(0) else {
-        panic!("expected text from gen_random_uuid()");
+    let stored = row.get_value(0);
+    let Value::Blob(bytes) = stored else {
+        panic!("expected the 16 bytes of a uuid from gen_random_uuid()");
     };
-    assert_eq!(
-        uuid.value.split('-').count(),
-        5,
-        "UUID format wrong: '{}'",
-        uuid.value
-    );
+    assert_eq!(bytes.len(), 16);
+    let uuid = turso_pg::value_text(stored, text_type, conn.inner()).unwrap();
+    assert_eq!(uuid.split('-').count(), 5, "UUID format wrong: '{uuid}'");
 }
 
 /// Tests multiple DEFAULT functions in the same table.

@@ -524,7 +524,7 @@ fn register_scalar_functions(options: OpenOptions) -> OpenOptions {
         },
         "gen_random_uuid"(FunctionArity::Exact(0), false) => {
             let io = &connection.get_pager().io;
-            Uuid(crate::pg_type::random_uuid_text(
+            Uuid(crate::pg_type::random_uuid(
                 io.generate_random_number(),
                 io.generate_random_number(),
             ))
@@ -658,15 +658,14 @@ impl ScalarReturn for Boolean {
     }
 }
 
-/// A `uuid` value in its text form, such as
-/// `a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11`.
-pub(crate) struct Uuid(pub(crate) String);
+/// A `uuid` value: its 16 bytes, which is the form a column stores.
+pub(crate) struct Uuid(pub(crate) [u8; 16]);
 
 impl ScalarReturn for Uuid {
     const TYPE: Option<ReturnType> = Some(ReturnType::Custom("uuid"));
 
     fn into_value(self) -> Value {
-        Value::build_text(self.0)
+        Value::from_slice(&self.0).expect("16 bytes can be allocated")
     }
 }
 

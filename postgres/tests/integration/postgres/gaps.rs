@@ -19,6 +19,7 @@
 
 use crate::common::TempDatabase;
 use std::num::NonZero;
+use std::sync::Arc;
 use turso_core::{Numeric, Value};
 
 // A-03: bool $n param cast (text param)
@@ -829,12 +830,40 @@ impl GapCase {
             };
             stmt.bind_at(NonZero::new(i + 1).unwrap(), value)?;
         }
+        let text_types: Vec<turso_pg::TextType> = (0..stmt.num_columns())
+            .map(|index| turso_pg::TextType::of_column(&stmt, index))
+            .collect();
         let rows = stmt.run_collect_rows()?;
+        let connection = conn.inner();
         Ok(rows
             .iter()
-            .map(|row| row.iter().map(cell).collect::<Vec<_>>().join("|"))
+            .map(|row| {
+                row.iter()
+                    .zip(&text_types)
+                    .map(|(value, text_type)| stored_value_text(value, *text_type, connection))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
             .collect::<Vec<_>>()
             .join(" ; "))
+    }
+}
+
+/// The text of a result value. A blob of a type that has an OUTPUT, such as
+/// a uuid, is the stored value of the type, and is written as a client reads
+/// it.
+fn stored_value_text(
+    value: &Value,
+    text_type: turso_pg::TextType,
+    connection: &Arc<turso_core::Connection>,
+) -> String {
+    match (value, text_type) {
+        (Value::Blob(_), turso_pg::TextType::Output(_)) => {
+            turso_pg::value_text(value, text_type, connection)
+                .expect("a blob is not NULL")
+                .into_owned()
+        }
+        _ => cell(value),
     }
 }
 

@@ -330,7 +330,7 @@ test uuid-has-no-like-operator {
 @sqlstate 42883
 expect error {}
 expect @tursopg {
-    t
+    f
 }
 
 @compat-gap "function:max(uuid)"
