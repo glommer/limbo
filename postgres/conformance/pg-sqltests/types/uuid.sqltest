@@ -445,3 +445,49 @@ test uuid-array-is-joined-into-a-string {
 expect {
     a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11,b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12
 }
+
+test uuid-is-compared-with-an-element-that-unnest-gives {
+    CREATE TABLE a (us uuid[]);
+    CREATE TABLE t (id int, u uuid);
+    INSERT INTO a VALUES (ARRAY['A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid, 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12']);
+    INSERT INTO t VALUES (1, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'), (2, 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a13');
+    SELECT t.id, x FROM a, unnest(a.us) AS x JOIN t ON t.u = x;
+    SELECT id FROM t WHERE EXISTS (SELECT 1 FROM a, unnest(a.us) AS x WHERE x = t.u);
+    SELECT id FROM t WHERE u IS NOT DISTINCT FROM (SELECT x FROM a, unnest(a.us) AS x LIMIT 1);
+}
+expect {
+    1|a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11
+    1
+    1
+}
+
+test uuid-is-compared-with-the-value-of-a-subquery {
+    CREATE TABLE t (id int, u uuid);
+    INSERT INTO t VALUES (1, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'), (2, 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a13'), (3, NULL);
+    SELECT id FROM t WHERE u IN (SELECT coalesce(u, u) FROM t) ORDER BY id;
+    SELECT id FROM t WHERE u = (SELECT u FROM t WHERE id = 2);
+    SELECT id FROM t WHERE u < (SELECT s.u FROM (SELECT u FROM t) s ORDER BY 1 DESC NULLS LAST LIMIT 1);
+    SELECT t.id FROM t JOIN (SELECT u AS v FROM t) s ON t.u = s.v ORDER BY 1;
+}
+expect {
+    1
+    2
+    2
+    1
+    1
+    2
+}
+
+@compat-gap "function:unnest(uuid[])"
+test uuid-is-in-the-elements-that-unnest-gives {
+    CREATE TABLE a (us uuid[]);
+    CREATE TABLE t (id int, u uuid);
+    INSERT INTO a VALUES (ARRAY['A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid]);
+    INSERT INTO t VALUES (1, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11');
+    SELECT id FROM t WHERE u IN (SELECT x FROM a, unnest(a.us) AS x);
+}
+expect {
+    1
+}
+@sqlstate 0A000
+expect @tursopg error {}

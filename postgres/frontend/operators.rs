@@ -63,6 +63,9 @@ pub(crate) fn choose_operator(op: &str, operands: &[OperandType]) -> Result<Oper
     if let Some(choice) = uuid_array_comparison_choice(op, operands) {
         return Ok(choice);
     }
+    if let Some(choice) = uuid_and_untyped_value_choice(op, operands) {
+        return Ok(choice);
+    }
     let Some(types) = checked_operand_types(operands) else {
         return Ok(OperatorChoice::LeftToTheEngine);
     };
@@ -361,6 +364,41 @@ fn uuid_array_comparison_choice(op: &str, operands: &[OperandType]) -> Option<Op
         id: *id,
         operands: vec![array.clone(), array.clone()],
         cast_operands: vec![],
+        function: None,
+    }))
+}
+
+/// FIXME(registered-types): The engine has no type for some values: the column of a table function such as `unnest`, of a subquery that computes it, or of a table that is not STRICT. Such a value that is a uuid may be the text of the uuid, where a uuid column holds its 16 bytes, and the two are never equal. So a value without a type next to a uuid is cast to uuid, which reads the text and keeps the bytes. PostgreSQL knows the type of every value and has no such cast. Once every value has a registered type, this goes away.
+/// The choice of a comparison of a uuid with a value that has no type: the
+/// row of uuid, with the value cast to uuid. `None` for any other operator or
+/// operands.
+fn uuid_and_untyped_value_choice(op: &str, operands: &[OperandType]) -> Option<OperatorChoice> {
+    let is_uuid = |operand: &OperandType| {
+        matches!(
+            operand,
+            OperandType::Registered(ty)
+                if ty.array_dimensions == 0 && pg_type_oid(&ty.name) == Some(UUID)
+        )
+    };
+    let has_no_type =
+        |operand: &OperandType| matches!(operand, OperandType::Unnamed | OperandType::Untyped);
+    let cast_operands = match operands {
+        [uuid, other] if is_uuid(uuid) && has_no_type(other) => vec![false, true],
+        [other, uuid] if is_uuid(uuid) && has_no_type(other) => vec![true, false],
+        _ => return None,
+    };
+    let row = OPERATORS
+        .iter()
+        .find(|row| row.name == op && row.left == UUID && row.right == UUID)?;
+    let uuid = ast::Type {
+        name: "uuid".to_string(),
+        size: None,
+        array_dimensions: 0,
+    };
+    Some(OperatorChoice::Chosen(ChosenOperator {
+        id: row.oid,
+        operands: vec![uuid.clone(), uuid],
+        cast_operands,
         function: None,
     }))
 }
@@ -1438,6 +1476,30 @@ mod tests {
         );
         assert!(choose_operator("||", &[registered("uuid"), registered("uuid")]).is_err());
         assert!(choose_operator("||", &[registered("uuid"), registered("bytea")]).is_err());
+    }
+
+    #[test]
+    fn a_value_without_a_type_next_to_a_uuid_is_cast_to_uuid() {
+        let cast_operands = |operands: &[OperandType]| match choose_operator("=", operands) {
+            Ok(OperatorChoice::Chosen(chosen)) => Some((chosen.id, chosen.cast_operands)),
+            _ => None,
+        };
+        assert_eq!(
+            cast_operands(&[registered("uuid"), OperandType::Unnamed]),
+            Some((2972, vec![false, true]))
+        );
+        assert_eq!(
+            cast_operands(&[OperandType::Untyped, registered("uuid")]),
+            Some((2972, vec![true, false]))
+        );
+        assert_eq!(
+            cast_operands(&[registered("uuid"), registered("uuid")]),
+            None
+        );
+        assert_eq!(
+            cast_operands(&[registered("integer"), OperandType::Unnamed]),
+            None
+        );
     }
 
     #[test]
